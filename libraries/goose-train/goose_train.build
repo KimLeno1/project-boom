@@ -1,0 +1,19 @@
+// Native part of GooseTrain: persistent optimizer state and parameter updates.
+//
+// The loss functions in goose_train.goose stay pure Goose. Optimizer state is
+// a native registry because it must outlive computation graphs, be validated
+// as a whole before any write, and own its moment tensors explicitly.
+//
+// GooseNeural owns the parameters; this module only reads and writes their
+// values through GooseTensor. It never releases a parameter tensor.
+c_sources = ["native/goose_train_optimizers.c"];
+c_include = [
+    "include",
+    "../goose-tensor/include",
+    "../goose-grad/include",
+    "../goose-neural/include"
+];
+
+// The optimizer registry is process-global and unlocked, like the registries
+// it reads. Goose workers are separate programs with their own globals.
+main_thread_only = true;

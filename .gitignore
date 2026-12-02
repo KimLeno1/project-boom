@@ -1,0 +1,12 @@
+# Test runner lock and build intermediates
+.test-runner.lock
+*.o
+*.so
+*.a
+
+# Compiled Goose executables
+tests/*_test
+benchmarks/tensor_bench
+benchmarks/optimizer_bench
+examples/tensor_demo
+examples/linear_regression

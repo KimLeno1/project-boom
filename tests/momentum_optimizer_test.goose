@@ -1,0 +1,299 @@
+// GooseTrain 0.2.0 — SGD with classical momentum.
+//
+//   velocity  = momentum * velocity + gradient
+//   parameter = parameter - learning_rate * velocity
+//
+// Initial velocity is zero. With p=1, lr=0.1, momentum=0.9:
+//   step 1, g=0.5: v=0.5,  p=0.95
+//   step 2, g=0.25: v=0.7, p=0.88
+// The two steps are deliberately run in two separate graphs.
+
+import goose_tensor from "../libraries/goose-tensor";
+import goose_grad from "../libraries/goose-grad";
+import goose_neural from "../libraries/goose-neural";
+import goose_train from "../libraries/goose-train";
+import optimizer_support from "./support/optimizer_support";
+
+fn velocity(optimizer: u64, parameter: u64, out_velocity: f32[:]) -> i32 {
+    var steps: u64 = 0;
+    var numel: u64 = 0;
+    var unused: f32[1] = [0.0];
+    return goose_train::gt_optimizer_parameter_state(optimizer, parameter, out_velocity, unused[..], steps, numel);
+}
+
+fn parameter_steps(optimizer: u64, parameter: u64) -> i64 {
+    var steps: u64 = 0;
+    var numel: u64 = 0;
+    var empty: f32[>..] = [];
+    assert(goose_train::gt_optimizer_parameter_state(optimizer, parameter, empty[..], empty[..], steps, numel) == goose_train::SUCCESS);
+    return steps as i64;
+}
+
+fn main() {
+    print("MOMENTUM OPTIMIZER TEST");
+
+    // ---- 1. two steps, each in its own graph ---------------------------
+    let weight_one: f32[1] = [1.0];
+    let bias_zero: f32[1] = [0.0];
+    var layer: u64 = 0;
+    assert(optimizer_support::linear(weight_one[..], bias_zero[..], 1, 1, layer) == goose_tensor::SUCCESS);
+    var optimizer: u64 = 0;
+    assert(goose_train::momentum_create(0.1, 0.9, optimizer) == goose_train::SUCCESS);
+    var weight_parameter: u64 = 0;
+    assert(goose_train::weight_parameter(layer, weight_parameter) == goose_train::SUCCESS);
+    assert(goose_train::gt_optimizer_add_parameter(optimizer, weight_parameter) == goose_train::SUCCESS);
+
+    let one: f32[1] = [1.0];
+    var graph: u64 = 0;
+    assert(optimizer_support::step_scaled_sum(graph, layer, optimizer, one[..], 1, 1, 0.5) == goose_train::SUCCESS);
+    var weight: f32[1] = [0.0];
+    var state: f32[1] = [0.0];
+    assert(optimizer_support::weight_values(layer, weight[..]) == goose_tensor::SUCCESS);
+    assert(velocity(optimizer, weight_parameter, state[..]) == goose_train::SUCCESS);
+    print("  step 1: weight=", weight[0], " velocity=", state[0]);
+    assert(optimizer_support::close(weight[0], 0.95, 0.000001));
+    assert(optimizer_support::close(state[0], 0.5, 0.000001));
+    assert(parameter_steps(optimizer, weight_parameter) == 1);
+    assert(goose_grad::gg_graph_destroy(graph) == goose_grad::SUCCESS);
+
+    // Gradient 0.25 on a fresh graph. Velocity and parameter must carry over.
+    assert(optimizer_support::step_scaled_sum(graph, layer, optimizer, one[..], 1, 1, 0.25) == goose_train::SUCCESS);
+    assert(optimizer_support::weight_values(layer, weight[..]) == goose_tensor::SUCCESS);
+    assert(velocity(optimizer, weight_parameter, state[..]) == goose_train::SUCCESS);
+    print("  step 2: weight=", weight[0], " velocity=", state[0]);
+    assert(optimizer_support::close(weight[0], 0.88, 0.000001));
+    assert(optimizer_support::close(state[0], 0.7, 0.000001));
+    assert(parameter_steps(optimizer, weight_parameter) == 2);
+    var steps: u64 = 0;
+    assert(goose_train::gt_optimizer_step_count(optimizer, steps) == goose_train::SUCCESS);
+    assert(steps == 2);
+    assert(goose_grad::gg_graph_destroy(graph) == goose_grad::SUCCESS);
+    assert(goose_train::gt_optimizer_destroy(optimizer) == goose_train::SUCCESS);
+    assert(optimizer_support::destroy_layer(layer) == goose_grad::SUCCESS);
+
+    // ---- 2. weights and biases together over two steps -----------------
+    // W = [[1,2],[3,4]], b = [0.5,-0.5], x = [1,1], scale = 0.5, lr = 0.1.
+    // Every gradient is 0.5, so velocity after step 1 is 0.5 and after step 2
+    // is 0.9*0.5 + 0.5 = 0.95. Each step subtracts lr * velocity.
+    //   after 1: W = [[0.95,1.95],[2.95,3.95]], b = [0.45,-0.55]
+    //   after 2: W = [[0.855,1.855],[2.855,3.855]], b = [0.355,-0.645]
+    let weight_two: f32[4] = [1.0, 2.0, 3.0, 4.0];
+    let bias_two: f32[2] = [0.5, -0.5];
+    var pair_layer: u64 = 0;
+    assert(optimizer_support::linear(weight_two[..], bias_two[..], 2, 2, pair_layer) == goose_tensor::SUCCESS);
+    var pair_optimizer: u64 = 0;
+    assert(goose_train::momentum_create(0.1, 0.9, pair_optimizer) == goose_train::SUCCESS);
+    assert(goose_train::gt_optimizer_add_layer(pair_optimizer, pair_layer) == goose_train::SUCCESS);
+    let pair_input: f32[2] = [1.0, 1.0];
+    assert(optimizer_support::step_scaled_sum(graph, pair_layer, pair_optimizer, pair_input[..], 1, 2, 0.5) == goose_train::SUCCESS);
+    assert(goose_grad::gg_graph_destroy(graph) == goose_grad::SUCCESS);
+    assert(optimizer_support::step_scaled_sum(graph, pair_layer, pair_optimizer, pair_input[..], 1, 2, 0.5) == goose_train::SUCCESS);
+    var pair_weight: f32[4] = [0.0, 0.0, 0.0, 0.0];
+    var pair_bias: f32[2] = [0.0, 0.0];
+    assert(optimizer_support::weight_values(pair_layer, pair_weight[..]) == goose_tensor::SUCCESS);
+    assert(optimizer_support::bias_values(pair_layer, pair_bias[..]) == goose_tensor::SUCCESS);
+    let expected_weight: f32[4] = [0.855, 1.855, 2.855, 3.855];
+    let expected_bias: f32[2] = [0.355, -0.645];
+    print("  pair weight: ", pair_weight[0], " ", pair_weight[1], " ", pair_weight[2], " ", pair_weight[3]);
+    print("  pair bias:   ", pair_bias[0], " ", pair_bias[1]);
+    assert(optimizer_support::values_close(pair_weight[..], expected_weight[..], 0.000001));
+    assert(optimizer_support::values_close(pair_bias[..], expected_bias[..], 0.000001));
+    // Both parameters advanced twice.
+    var weight_id: u64 = 0;
+    var bias_id: u64 = 0;
+    assert(goose_train::weight_parameter(pair_layer, weight_id) == goose_train::SUCCESS);
+    assert(goose_train::bias_parameter(pair_layer, bias_id) == goose_train::SUCCESS);
+    assert(parameter_steps(pair_optimizer, weight_id) == 2);
+    assert(parameter_steps(pair_optimizer, bias_id) == 2);
+    assert(goose_grad::gg_graph_destroy(graph) == goose_grad::SUCCESS);
+    assert(goose_train::gt_optimizer_destroy(pair_optimizer) == goose_train::SUCCESS);
+    assert(optimizer_support::destroy_layer(pair_layer) == goose_grad::SUCCESS);
+
+    // ---- 3. momentum = 0 is plain SGD ----------------------------------
+    var plain_layer: u64 = 0;
+    assert(optimizer_support::linear(weight_one[..], bias_zero[..], 1, 1, plain_layer) == goose_tensor::SUCCESS);
+    var plain_optimizer: u64 = 0;
+    assert(goose_train::momentum_create(0.1, 0.0, plain_optimizer) == goose_train::SUCCESS);
+    var plain_parameter: u64 = 0;
+    assert(goose_train::weight_parameter(plain_layer, plain_parameter) == goose_train::SUCCESS);
+    assert(goose_train::gt_optimizer_add_parameter(plain_optimizer, plain_parameter) == goose_train::SUCCESS);
+    assert(optimizer_support::step_scaled_sum(graph, plain_layer, plain_optimizer, one[..], 1, 1, 0.5) == goose_train::SUCCESS);
+    assert(optimizer_support::weight_values(plain_layer, weight[..]) == goose_tensor::SUCCESS);
+    assert(velocity(plain_optimizer, plain_parameter, state[..]) == goose_train::SUCCESS);
+    print("  momentum=0: weight=", weight[0], " velocity=", state[0]);
+    assert(optimizer_support::close(weight[0], 0.95, 0.000001));
+    assert(optimizer_support::close(state[0], 0.5, 0.000001));
+    assert(goose_grad::gg_graph_destroy(graph) == goose_grad::SUCCESS);
+    assert(goose_train::gt_optimizer_destroy(plain_optimizer) == goose_train::SUCCESS);
+    assert(optimizer_support::destroy_layer(plain_layer) == goose_grad::SUCCESS);
+
+    // ---- 4. frozen steps do not advance velocity -----------------------
+    // A frozen layer is skipped entirely. After unfreezing, the first update
+    // is still step 1: v = 0.5 and p = 0.95, not v = 0.95.
+    var frozen_layer: u64 = 0;
+    assert(optimizer_support::linear(weight_one[..], bias_zero[..], 1, 1, frozen_layer) == goose_tensor::SUCCESS);
+    var frozen_optimizer: u64 = 0;
+    assert(goose_train::momentum_create(0.1, 0.9, frozen_optimizer) == goose_train::SUCCESS);
+    var frozen_parameter: u64 = 0;
+    assert(goose_train::weight_parameter(frozen_layer, frozen_parameter) == goose_train::SUCCESS);
+    assert(goose_train::gt_optimizer_add_parameter(frozen_optimizer, frozen_parameter) == goose_train::SUCCESS);
+    assert(goose_neural::gn_linear_set_trainable(frozen_layer, 0) == goose_neural::SUCCESS);
+    assert(goose_grad::gg_graph_create(graph) == goose_grad::SUCCESS);
+    var frozen_input: u64 = 0;
+    var frozen_loss: u64 = 0;
+    assert(optimizer_support::forward_scaled_sum(graph, frozen_layer, one[..], 1, 1, 0.5, frozen_input, frozen_loss) == goose_grad::SUCCESS);
+    assert(goose_train::gt_optimizer_step(frozen_optimizer, graph) == goose_train::SUCCESS);
+    assert(optimizer_support::weight_values(frozen_layer, weight[..]) == goose_tensor::SUCCESS);
+    assert(velocity(frozen_optimizer, frozen_parameter, state[..]) == goose_train::SUCCESS);
+    assert(weight[0] == 1.0 && state[0] == 0.0);
+    assert(goose_grad::gg_graph_destroy(graph) == goose_grad::SUCCESS);
+    assert(goose_neural::gn_linear_set_trainable(frozen_layer, 1) == goose_neural::SUCCESS);
+    assert(optimizer_support::step_scaled_sum(graph, frozen_layer, frozen_optimizer, one[..], 1, 1, 0.5) == goose_train::SUCCESS);
+    assert(optimizer_support::weight_values(frozen_layer, weight[..]) == goose_tensor::SUCCESS);
+    assert(velocity(frozen_optimizer, frozen_parameter, state[..]) == goose_tensor::SUCCESS);
+    print("  after frozen interval: weight=", weight[0], " velocity=", state[0]);
+    assert(optimizer_support::close(weight[0], 0.95, 0.000001));
+    assert(optimizer_support::close(state[0], 0.5, 0.000001));
+    assert(parameter_steps(frozen_optimizer, frozen_parameter) == 1);
+    assert(goose_grad::gg_graph_destroy(graph) == goose_grad::SUCCESS);
+    assert(goose_train::gt_optimizer_destroy(frozen_optimizer) == goose_train::SUCCESS);
+    assert(optimizer_support::destroy_layer(frozen_layer) == goose_grad::SUCCESS);
+
+    // ---- 5. hyperparameter validation ----------------------------------
+    let zero_f: f64 = 0.0;
+    let one_f: f64 = 1.0;
+    let nan: f64 = zero_f / zero_f;
+    let inf: f64 = one_f / zero_f;
+    let neg_inf: f64 = -one_f / zero_f;
+    var invalid: u64 = 99;
+    assert(goose_train::momentum_create(0.1, -0.1, invalid) == goose_train::INVALID_ARGUMENT);
+    assert(invalid == 0);
+    assert(goose_train::momentum_create(0.1, 1.0, invalid) == goose_train::INVALID_ARGUMENT);
+    assert(invalid == 0);
+    assert(goose_train::momentum_create(0.1, 1.5, invalid) == goose_train::INVALID_ARGUMENT);
+    assert(invalid == 0);
+    assert(goose_train::momentum_create(0.1, nan, invalid) == goose_train::INVALID_ARGUMENT);
+    assert(invalid == 0);
+    assert(goose_train::momentum_create(0.1, inf, invalid) == goose_train::INVALID_ARGUMENT);
+    assert(invalid == 0);
+    assert(goose_train::momentum_create(0.1, neg_inf, invalid) == goose_train::INVALID_ARGUMENT);
+    assert(invalid == 0);
+    assert(goose_train::momentum_create(0.0, 0.9, invalid) == goose_train::INVALID_ARGUMENT);
+    assert(invalid == 0);
+    assert(goose_train::momentum_create(neg_inf, 0.9, invalid) == goose_train::INVALID_ARGUMENT);
+    assert(invalid == 0);
+    print("  invalid momentum and learning rate rejected");
+
+    // ---- 5b. partial freeze in a 2-layer Sequential model --------------
+    // L1 frozen (W1=2.0, b1=0.5), L2 trainable (W2=3.0, b2=-1.0), lr=0.1, mu=0.9.
+    // Over 2 graphs with x=[1.0], scale=0.5: h=2.5, dL/dW2=1.25, dL/db2=0.5.
+    //   step 1: v_W2=1.25, W2=2.875;  v_b2=0.5,  b2=-1.05
+    //   step 2: v_W2=2.375, W2=2.6375; v_b2=0.95, b2=-1.145
+    let w1_init: f32[1] = [2.0];
+    let b1_init: f32[1] = [0.5];
+    let w2_init: f32[1] = [3.0];
+    let b2_init: f32[1] = [-1.0];
+    var l1: u64 = 0;
+    var l2: u64 = 0;
+    assert(optimizer_support::linear(w1_init[..], b1_init[..], 1, 1, l1) == goose_tensor::SUCCESS);
+    assert(optimizer_support::linear(w2_init[..], b2_init[..], 1, 1, l2) == goose_tensor::SUCCESS);
+    var model: u64 = 0;
+    assert(goose_neural::gn_sequential_create(model) == goose_neural::SUCCESS);
+    assert(goose_neural::gn_sequential_add_linear(model, l1) == goose_neural::SUCCESS);
+    assert(goose_neural::gn_sequential_add_linear(model, l2) == goose_neural::SUCCESS);
+    var seq_opt: u64 = 0;
+    assert(goose_train::momentum_create(0.1, 0.9, seq_opt) == goose_train::SUCCESS);
+    assert(goose_train::gt_optimizer_add_sequential(seq_opt, model) == goose_train::SUCCESS);
+    assert(goose_neural::gn_linear_set_trainable(l1, 0) == goose_neural::SUCCESS);
+
+    for step in 2 {
+        assert(goose_grad::gg_graph_create(graph) == goose_grad::SUCCESS);
+        var xt: u64 = 0;
+        assert(optimizer_support::tensor2(one[..], 1, 1, xt) == goose_tensor::SUCCESS);
+        var xnode: u64 = 0;
+        assert(goose_grad::gg_leaf(graph, xt, 0, xnode) == goose_grad::SUCCESS);
+        assert(goose_tensor::ga_tensor_release(xt) == goose_tensor::SUCCESS);
+        var yout: u64 = 0;
+        assert(goose_neural::gn_sequential_forward(graph, model, xnode, yout) == goose_neural::SUCCESS);
+        var yscaled: u64 = 0;
+        assert(goose_grad::gg_mul_scalar(graph, yout, 0.5, yscaled) == goose_grad::SUCCESS);
+        var yloss: u64 = 0;
+        assert(goose_grad::gg_sum(graph, yscaled, yloss) == goose_grad::SUCCESS);
+        assert(goose_grad::gg_backward(graph, yloss) == goose_grad::SUCCESS);
+        assert(goose_train::gt_optimizer_step(seq_opt, graph) == goose_train::SUCCESS);
+        assert(goose_grad::gg_graph_destroy(graph) == goose_grad::SUCCESS);
+    }
+
+    var w1_now: f32[1] = [0.0];
+    var b1_now: f32[1] = [0.0];
+    var w2_now: f32[1] = [0.0];
+    var b2_now: f32[1] = [0.0];
+    assert(optimizer_support::weight_values(l1, w1_now[..]) == goose_tensor::SUCCESS);
+    assert(optimizer_support::bias_values(l1, b1_now[..]) == goose_tensor::SUCCESS);
+    assert(optimizer_support::weight_values(l2, w2_now[..]) == goose_tensor::SUCCESS);
+    assert(optimizer_support::bias_values(l2, b2_now[..]) == goose_tensor::SUCCESS);
+    assert(w1_now[0] == 2.0 && b1_now[0] == 0.5);
+    assert(optimizer_support::close(w2_now[0], 2.6375, 0.000001));
+    assert(optimizer_support::close(b2_now[0], -1.145, 0.000001));
+
+    var l1_w_id: u64 = 0;
+    var l1_b_id: u64 = 0;
+    var l2_w_id: u64 = 0;
+    var l2_b_id: u64 = 0;
+    assert(goose_train::weight_parameter(l1, l1_w_id) == goose_train::SUCCESS);
+    assert(goose_train::bias_parameter(l1, l1_b_id) == goose_train::SUCCESS);
+    assert(goose_train::weight_parameter(l2, l2_w_id) == goose_train::SUCCESS);
+    assert(goose_train::bias_parameter(l2, l2_b_id) == goose_train::SUCCESS);
+    var v_l1: f32[1] = [0.0];
+    var v_l2w: f32[1] = [0.0];
+    var v_l2b: f32[1] = [0.0];
+    assert(velocity(seq_opt, l1_w_id, v_l1[..]) == goose_train::SUCCESS);
+    assert(v_l1[0] == 0.0);
+    assert(velocity(seq_opt, l1_b_id, v_l1[..]) == goose_train::SUCCESS);
+    assert(v_l1[0] == 0.0);
+    assert(velocity(seq_opt, l2_w_id, v_l2w[..]) == goose_train::SUCCESS);
+    assert(velocity(seq_opt, l2_b_id, v_l2b[..]) == goose_train::SUCCESS);
+    assert(optimizer_support::close(v_l2w[0], 2.375, 0.000001));
+    assert(optimizer_support::close(v_l2b[0], 0.95, 0.000001));
+    assert(parameter_steps(seq_opt, l1_w_id) == 0 && parameter_steps(seq_opt, l1_b_id) == 0);
+    assert(parameter_steps(seq_opt, l2_w_id) == 2 && parameter_steps(seq_opt, l2_b_id) == 2);
+    print("  partial freeze sequential: W1=", w1_now[0], " W2=", w2_now[0], " v_W2=", v_l2w[0]);
+
+    assert(goose_train::gt_optimizer_destroy(seq_opt) == goose_train::SUCCESS);
+    assert(goose_neural::gn_sequential_destroy(model) == goose_neural::SUCCESS);
+    assert(optimizer_support::destroy_layer(l2) == goose_grad::SUCCESS);
+    assert(optimizer_support::destroy_layer(l1) == goose_grad::SUCCESS);
+
+    // ---- 6. inspection reports shape and number of elements ------------
+    var inspect_layer: u64 = 0;
+    assert(optimizer_support::linear(weight_two[..], bias_two[..], 2, 2, inspect_layer) == goose_tensor::SUCCESS);
+    var inspect_optimizer: u64 = 0;
+    assert(goose_train::momentum_create(0.1, 0.9, inspect_optimizer) == goose_train::SUCCESS);
+    var inspect_weight: u64 = 0;
+    assert(goose_train::weight_parameter(inspect_layer, inspect_weight) == goose_train::SUCCESS);
+    assert(goose_train::gt_optimizer_add_parameter(inspect_optimizer, inspect_weight) == goose_train::SUCCESS);
+    var small: f32[1] = [0.0];
+    var inspect_steps: u64 = 0;
+    var inspect_numel: u64 = 0;
+    assert(goose_train::gt_optimizer_parameter_state(inspect_optimizer, inspect_weight, small[..], small[..], inspect_steps, inspect_numel) == goose_train::SHAPE_MISMATCH);
+    assert(inspect_numel == 4);
+    var four: f32[4] = [0.0, 0.0, 0.0, 0.0];
+    var empty: f32[>..] = [];
+    assert(goose_train::gt_optimizer_parameter_state(inspect_optimizer, inspect_weight, four[..], empty[..], inspect_steps, inspect_numel) == goose_train::SUCCESS);
+    assert(inspect_numel == 4 && inspect_steps == 0);
+    assert(goose_train::gt_optimizer_destroy(inspect_optimizer) == goose_train::SUCCESS);
+    assert(optimizer_support::destroy_layer(inspect_layer) == goose_grad::SUCCESS);
+
+    var live: u64 = 1;
+    var live_parameters: u64 = 1;
+    var live_bytes: u64 = 1;
+    assert(goose_train::gt_optimizer_live_stats(live, live_parameters, live_bytes) == goose_train::SUCCESS);
+    assert(live == 0 && live_parameters == 0 && live_bytes == 0);
+    var tensors: u64 = 1;
+    var bytes: u64 = 1;
+    assert(goose_tensor::ga_tensor_live_stats(tensors, bytes) == goose_tensor::SUCCESS);
+    print("  final live tensors=", tensors, " bytes=", bytes);
+    assert(tensors == 0 && bytes == 0);
+
+    print("MOMENTUM OPTIMIZER TEST PASSED");
+}

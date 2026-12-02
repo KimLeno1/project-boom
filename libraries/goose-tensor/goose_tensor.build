@@ -1,0 +1,10 @@
+// Native part of GooseTensor. The backend is selected here and nowhere else:
+// swapping in a LibTorch or GPU implementation means changing this file, not
+// the Goose API and not any calling program.
+c_sources = ["native/goose_tensor_cpu.c"];
+c_include = ["include"];
+
+// The backend keeps a process-global handle registry and is not thread-safe.
+// Goose workers are separate programs, so this also prevents any attempt to
+// pass a handle across a thread_fn boundary.
+main_thread_only = true;

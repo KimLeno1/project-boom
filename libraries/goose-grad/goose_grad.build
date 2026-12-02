@@ -1,0 +1,13 @@
+// GooseGrad — reverse-mode automatic differentiation over GooseTensor.
+//
+// Native part: graph structure, backward traversal and ownership.
+// No arithmetic lives here; every numeric step calls GooseTensor.
+//
+// The dependency on GooseTensor is declared because a package's C may call
+// another package's C symbols, and the root program must import both. See
+// goose_grad.goose.
+c_sources = ["native/goose_grad_core.c"];
+c_include = ["include", "../goose-tensor/include"];
+
+// Graph and node registries are process-global and unlocked.
+main_thread_only = true;

@@ -1,0 +1,3 @@
+c_sources = ["native/goose_neural_core.c"];
+c_include = ["include", "../goose-tensor/include", "../goose-grad/include"];
+main_thread_only = true;
